@@ -1,34 +1,61 @@
-# Manual in-game test checklist
+# Testing
 
-Automated tests (`./gradlew test`, 33 tests) cover the crypto and codec. The checks below need real game clients.
-
-## Setup
-You need three clients: **A** and **B** have Murmur and the same key, **C** has no Murmur (or a different key). Run them on a vanilla 26.3 server.
-
-## Phase 0
-- [x] `./gradlew build` passes, including tests with `-Werror`
-- [x] The dev client starts, and the log shows `Murmur initialized` (checked 2026-11-26)
-
-## Phase 1: core loop
-- [ ] A runs `/murmur key generate` and `/murmur key export`. B runs `/murmur key import`, and both see the same fingerprint.
-- [ ] A sends `@e hello`. B sees `[E2E] <A> hello`, C sees one line of base64 gibberish, and A sees their own decrypted message.
-- [ ] A sends the same text twice. C sees two completely different lines.
-- [ ] A runs `/murmur on` and sends normal messages. They're encrypted. After `/murmur off`, messages are plain again.
-- [ ] A sends 136+ bytes with `@e`. A red error appears, nothing reaches the server, and Up arrow brings the text back.
-- [ ] A removes the key and sends `@e test`. A red error appears and nothing is sent.
-- [ ] C pastes A's gibberish line into chat (a repost). B ignores it: the sender doesn't match, and the nonce is a replay.
-- [ ] `/murmur display both` shows the gibberish line plus the decrypted line.
-- [ ] Hovering over `[E2E]` shows the fingerprint, the send time, and the sender check.
-- [ ] Bind the toggle key in Controls, press it, and see the action-bar ON/OFF message.
-- [ ] Disconnect and reconnect, and switch between servers. No errors, and the key persists.
-
-## Secure-chat matrix (record results here)
-| Server setting | Result |
+## 1. Automated
+### Unit tests: `./gradlew test` (67 tests, about 2 s)
+| Area | What is covered |
 |---|---|
-| `enforce-secure-profile=true` (signed chat) | _to fill in_ |
-| `enforce-secure-profile=false` | _to fill in_ |
-| A server with a chat-formatting plugin (system lines) | _to fill in; expect the orange badge_ |
+| HKDF | RFC 5869 test vectors 1 and 3; invalid lengths |
+| Argon2id | RFC 9106 §5.3 test vector; determinism; bounds on parameters |
+| Message layer | Round trip; padding; sender UUID bound as AAD; every single-bit flip; wrong channel; 1000 encryptions of the same text are all different; signature data; size limits; 10k fuzz inputs; group and pair channels kept separate |
+| Codec | base64url strictness; words round trip at every valid size; both styles across many message lengths; Unicode; out-of-order and duplicate frames; finding frames in decorated server lines; padding hides length; messages too long are refused; outsiders and garbage (random characters, random wordlist words) find nothing; mutated lines; no shared prefix across 1000 encryptions; chi-square byte uniformity; decompression bombs and trailing junk |
+| Reassembler | Any arrival order; late duplicates; conflicting frames; frame-count mismatch; timeouts; bounded under a 100k-frame flood; tag and mask catch every bit flip |
+| Identity | Ed25519 sign and verify; pairwise channel matches on both sides; identity export checksum; stored keys checked for consistency; offline-mode UUID; **impersonation by another key holder is rejected**; **replays are rejected**; a DM can only be read by that contact |
+| Keystore | Round trip; wrong password; **tamper detection** (header, salt, nonce, ciphertext); crafted KDF parameters refused; no plaintext in the file; rotation; contact rules (self, duplicate, same name, changed keys) |
+| Config | **Migration** from 0.1.0; junk values fall back to defaults; overlapping prefixes repaired; non-object JSON rejected |
+| Architecture | `crypto` and `codec` have no Minecraft, Fabric or logging imports; **no secrets in log calls** and no stdout prints (grep test) |
 
-## Robustness
-- [ ] Spam normal chat and long messages from C while B is connected. No lag, no errors in the log.
-- [ ] Search the logs for the key and plaintext (`grep -ri "murmur-key-v1" logs/`). Nothing should be found.
+### In-game end-to-end test: `./gradlew runClientGameTest`
+This boots the real 26.3 client, creates a singleplayer world, and records on the server every chat line it receives.
+1. Before setup, `@e …` is blocked, and the **server never sees the plaintext**.
+2. The keystore is created. Argon2id runs off-thread, and the file is written.
+3. The `/murmur key generate` client command works and isn't sent to the server.
+4. A compact message: the server gets exactly 1 line of base64url, and the client shows `[E2E] <Player0> …`.
+5. A long message in words mode: it goes out as several throttled lines, each made only of wordlist words, and is reassembled and shown.
+6. Encrypt-all mode encrypts plain typing.
+7. **Replay:** re-broadcasting an earlier ciphertext as a system line doesn't show it again.
+8. **Impersonation:** a forged message claiming to be from us, signed by another identity, is rejected with a warning and never shown.
+9. A tampered line is ignored, with no crash.
+10. Lock: sending is blocked and nothing leaks.
+11. Unlock: a wrong password is rejected, and the right one restores the keys.
+12. The keystore file contains no readable key or identity strings.
+13. **GUI:** menu, keys (rotate plus confirm), contacts (import from clipboard, verify plus confirm), settings (toggle plus save) and the password screen all work. Screenshots are saved to `build/run/clientGameTest/screenshots/`. Contacts and rotated keys survive a lock/unlock cycle.
+
+The test also checks the game's console output: decrypted text never appears in the log.
+
+Last run: 2026-11-26. Every step passed, and the log contained no plaintext.
+
+## 2. Manual tests (need several real accounts)
+These can't be automated in a dev environment, which uses offline accounts that can't sign chat.
+- [ ] A and B share a group key. A sends `@e hi`. B sees `[E2E] <A> hi`, and C (no Murmur) sees gibberish.
+- [ ] A and B exchange identities and verify each other. `@>B secret` reaches only B, and the badge is purple `[DM]`.
+- [ ] C holds the group key but isn't A's contact, and tries to impersonate A. B sees a red "Rejected… impersonation" warning.
+- [ ] On an online-mode server with `enforce-secure-profile=true` (signed chat), messages work. Record the result: ____
+- [ ] With `enforce-secure-profile=false`, messages work. Record the result: ____
+- [ ] On a server with a chat-format plugin (chat relayed as system lines), messages work and show "Server sent this as a system line" in the hover.
+- [ ] On a clean machine (a fresh `.minecraft` with only Fabric Loader, Fabric API and `murmur-1.0.0.jar`), the game starts, `/murmur setup` works, and messages send.
+- [ ] A long 8-line message on a busy server: no spam kick, at the default 1100 ms delay.
+
+## 3. Security checklist (plan §8)
+| | Item | How it is verified |
+|---|---|---|
+| ✅ | No custom ciphers; only vetted primitives | JDK AES-GCM/HMAC/X25519/Ed25519 and BouncyCastle Argon2id; RFC test vectors (D3) |
+| ✅ | A unique random nonce for every message, never reused or derived from plaintext | `SecureRandom` 96-bit nonce per seal; test: 1000 seals give 1000 distinct outputs |
+| ✅ | Authenticated encryption; any failure means silent discard | GCM plus zero-padding check; bit-flip, truncation and fuzz tests; invalid lines are left untouched in chat |
+| ✅ | Sub-keys separated with HKDF | `ChannelKeys`: enc, tag, mask and id each under its own label |
+| ✅ | AAD binds sender UUID, counter/timestamp and version | AAD = label (version) + channel + sender UUID; the timestamp is authenticated inside the ciphertext and signed |
+| ✅ | Replay protection with bounded memory | `ReplayGuard` (±5 min, 4096 nonces) plus the reassembler's finished-set; unit and in-game replay tests |
+| ✅ | Constant-time comparison of tags and signatures | `MessageDigest.isEqual` for tags and checksums; JDK Ed25519 verification |
+| ✅ | Keys never sent in chat; no secrets in logs or crash reports | Clipboard/screen-only key handling; grep test; record `toString()`s redact secrets; chat-log mixin; in-game log check |
+| ✅ | Reassembler bounded (max frames, max bytes, timeouts) | 16 frames, 64 partial messages, 64 KiB, 60 s; flood test |
+| ✅ | Malformed input never crashes the client | Every parser returns `Optional`; handlers catch everything; fuzz tests; tampered line in the game test |
+| ✅ | Keystore encrypted at rest | Argon2id plus AES-GCM with an authenticated header; tamper and plaintext-absence tests |
