@@ -1,0 +1,19 @@
+{
+	"schemaVersion": 1,
+	"id": "murmur",
+	"version": "${version}",
+	"name": "Murmur",
+	"description": "Client-side end-to-end encrypted chat. Only friends who share your key can read your messages.",
+	"authors": ["Murmur contributors"],
+	"license": "MIT",
+	"environment": "client",
+	"entrypoints": {
+		"client": ["dev.murmur.MurmurClient"]
+	},
+	"depends": {
+		"fabricloader": ">=0.20.1",
+		"minecraft": "~26.3",
+		"java": ">=25",
+		"fabric-api": "*"
+	}
+}
