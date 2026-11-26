@@ -1,0 +1,11 @@
+{
+	"schemaVersion": 1,
+	"id": "murmur-gametest",
+	"version": "1.0.0",
+	"name": "Murmur client game tests",
+	"environment": "*",
+	"entrypoints": {
+		"fabric-client-gametest": ["dev.murmur.gametest.MurmurClientGameTest"]
+	},
+	"depends": { "murmur": "*" }
+}

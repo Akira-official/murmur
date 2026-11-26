@@ -3,14 +3,18 @@ package dev.murmur.chat;
 import com.mojang.authlib.GameProfile;
 import dev.murmur.codec.ChatText;
 import dev.murmur.codec.MessageCodec;
+import dev.murmur.codec.Reassembler;
 import dev.murmur.config.MurmurConfig.DisplayMode;
-import dev.murmur.crypto.ChatPayload;
-import dev.murmur.crypto.GroupKey;
+import dev.murmur.crypto.ChannelKeys;
+import dev.murmur.crypto.MessageCrypto;
 import dev.murmur.crypto.ReplayGuard;
+import dev.murmur.storage.Vault;
 import java.time.Instant;
 import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import net.minecraft.ChatFormatting;
@@ -23,15 +27,18 @@ import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.network.chat.PlayerChatMessage;
 
 /**
- * Hooked to Fabric's {@code ClientReceiveMessageEvents.ALLOW_CHAT} (player chat, signed or not) and
- * {@code ALLOW_GAME} (system messages, used by servers whose plugins reformat chat).
- *
- * <p>Every failure path returns true, i.e. the original line is shown untouched. Nothing here throws.
+ * Hooked to Fabric's {@code ClientReceiveMessageEvents.ALLOW_CHAT} (player chat) and {@code ALLOW_GAME}
+ * (system lines, used by servers whose plugins reformat chat). Returning true shows the original line.
+ * Nothing here throws into the game.
  */
 public final class IncomingHandler {
 	private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm:ss");
+	private static final int MAX_SENDER_CANDIDATES = 1000;
+
+	private enum Trust { VERIFIED, KNOWN, SELF, UNVERIFIED }
 
 	private final MurmurState state;
+	private long lastWarningAt;
 
 	public IncomingHandler(MurmurState state) {
 		this.state = state;
@@ -40,9 +47,7 @@ public final class IncomingHandler {
 	public boolean allowChat(Component message, PlayerChatMessage signed, GameProfile sender) {
 		try {
 			String raw = signed != null ? signed.signedContent() : message.getString();
-			UUID transportSender = sender != null ? sender.id() : null;
-			String transportName = sender != null ? sender.name() : null;
-			return handle(raw, transportSender, transportName);
+			return handle(raw, sender != null ? sender.id() : null, sender != null ? sender.name() : null);
 		} catch (RuntimeException e) {
 			return true;
 		}
@@ -59,57 +64,174 @@ public final class IncomingHandler {
 		}
 	}
 
+	/** Called every client tick: reports multi-line messages that never completed. */
+	public void tick() {
+		List<Reassembler.Key> expired = state.reassembler().expire(System.currentTimeMillis());
+		if (!expired.isEmpty()) {
+			warn("An encrypted message was incomplete (some lines never arrived) and was dropped.");
+		}
+	}
+
 	private boolean handle(String raw, UUID transportSender, String transportName) {
-		Optional<GroupKey> key = state.key();
-		if (key.isEmpty() || raw == null) {
+		Optional<Vault> vaultOpt = state.vault();
+		if (vaultOpt.isEmpty() || raw == null) {
 			return true;
 		}
-		Optional<MessageCodec.Decoded> decoded = MessageCodec.decode(key.get(), raw);
-		if (decoded.isEmpty()) {
+		Vault vault = vaultOpt.get();
+		Optional<MessageCodec.FrameHit> hit = MessageCodec.findFrame(vault.receiveChannels(), raw);
+		if (hit.isEmpty()) {
 			return true;
 		}
-		ChatPayload payload = decoded.get().payload();
-		// Sender binding: if the server told us who sent this line, it must be the author inside the
-		// authenticated payload. Stops non-key-holders from re-posting someone else's ciphertext as theirs.
-		if (transportSender != null && !transportSender.equals(payload.sender())) {
-			return true;
+		boolean showOriginal = state.config().displayMode == DisplayMode.BOTH;
+		ChannelKeys channel = hit.get().channel();
+		Reassembler.Key key = new Reassembler.Key(channel.idHex(),
+				transportSender != null ? transportSender.toString() : "?", hit.get().frame().msgId());
+		Reassembler.Result result = state.reassembler().accept(key, hit.get().frame(), System.currentTimeMillis());
+		if (!(result instanceof Reassembler.Result.Complete complete)) {
+			return showOriginal; // partial or duplicate frame: hidden in replace mode
 		}
-		ReplayGuard.Verdict verdict = state.replayGuard().check(decoded.get().nonce(), payload.timestampMs(),
+		Optional<MessageCodec.Message> msg = MessageCodec.open(channel, complete.blob(), senderCandidates(transportSender));
+		if (msg.isEmpty()) {
+			// Recognised but undecryptable: wrong sender binding or tampering. Show the raw line for single frames.
+			return hit.get().frame().total() == 1 || showOriginal;
+		}
+		MessageCrypto.Opened opened = msg.get().opened();
+		ReplayGuard.Verdict verdict = state.replayGuard().check(opened.nonce(), opened.timestampMs(),
 				System.currentTimeMillis());
 		if (verdict != ReplayGuard.Verdict.ACCEPT) {
+			return showOriginal;
+		}
+		Optional<Vault.ChannelInfo> info = vault.channelInfo(channel);
+		if (info.isEmpty()) {
 			return true;
 		}
-		ChatUi.show(render(payload, transportSender != null, transportName, key.get().fingerprint()));
-		return state.config().displayMode == DisplayMode.BOTH;
+		Optional<Trust> trust = authenticate(vault, info.get(), opened);
+		if (trust.isEmpty()) {
+			warn("Rejected a message claiming to be from " + displayName(opened.sender(), transportName, vault)
+					+ ": its signature is invalid (possible impersonation).");
+			return showOriginal;
+		}
+		if (trust.get() == Trust.UNVERIFIED && info.get().group() != null && state.config().requireVerifiedSenders) {
+			return showOriginal;
+		}
+		ChatUi.showPrivate(render(vault, info.get(), opened, msg.get().text(), trust.get(), transportSender != null,
+				transportName));
+		return showOriginal;
 	}
 
-	private static Component render(ChatPayload payload, boolean senderVerified, String transportName,
-			String fingerprint) {
-		String name = transportName != null ? transportName : lookupName(payload.sender());
-		String sentAt = LocalTime.ofInstant(Instant.ofEpochMilli(payload.timestampMs()), ZoneId.systemDefault()).format(TIME);
-		MutableComponent hover = Component.literal("Decrypted by Murmur\n").withStyle(ChatFormatting.AQUA)
-				.append(Component.literal("Key fingerprint: " + fingerprint + "\n").withStyle(ChatFormatting.GRAY))
-				.append(Component.literal("Sent at: " + sentAt + "\n").withStyle(ChatFormatting.GRAY))
-				.append(senderVerified
-						? Component.literal("Sender matches the server's chat sender").withStyle(ChatFormatting.GREEN)
-						: Component.literal("Sender taken from the message (server sent it as a system line)")
-								.withStyle(ChatFormatting.YELLOW));
-		MutableComponent badge = Component.literal("[E2E] ")
-				.withStyle(style -> style.withColor(senderVerified ? ChatFormatting.DARK_AQUA : ChatFormatting.GOLD)
-						.withHoverEvent(new HoverEvent.ShowText(hover)));
-		return badge
-				.append(Component.literal("<" + ChatText.sanitizeForDisplay(name) + "> ").withStyle(ChatFormatting.AQUA))
-				.append(Component.literal(ChatText.sanitizeForDisplay(payload.text())).withStyle(ChatFormatting.WHITE));
+	/**
+	 * Signature rules. Contacts always sign; if the sender is a known contact (or ourselves), a valid
+	 * signature from exactly that identity is required. Unknown senders in a group are shown as unverified.
+	 * Empty result = reject.
+	 */
+	private Optional<Trust> authenticate(Vault vault, Vault.ChannelInfo info, MessageCrypto.Opened opened) {
+		UUID self = selfUuid();
+		if (opened.sender().equals(self)) {
+			return opened.signed() && vault.identity().verifyOwn(opened.signedData(), opened.signature())
+					? Optional.of(Trust.SELF) : Optional.empty();
+		}
+		Optional<Vault.Contact> contact = vault.contactForUuid(opened.sender());
+		if (info.contact() != null && (contact.isEmpty() || !contact.get().equals(info.contact()))) {
+			return Optional.empty(); // a pairwise channel only carries messages from that contact (or us)
+		}
+		if (contact.isPresent()) {
+			if (!opened.signed() || !contact.get().identity().verify(opened.signedData(), opened.signature())) {
+				return Optional.empty();
+			}
+			return Optional.of(contact.get().verified() ? Trust.VERIFIED : Trust.KNOWN);
+		}
+		return Optional.of(Trust.UNVERIFIED);
 	}
 
-	private static String lookupName(UUID uuid) {
+	private List<UUID> senderCandidates(UUID transportSender) {
+		List<UUID> out = new ArrayList<>();
+		if (transportSender != null) {
+			out.add(transportSender);
+			return out;
+		}
+		UUID self = selfUuid();
+		if (self != null) {
+			out.add(self);
+		}
 		ClientPacketListener connection = Minecraft.getInstance().getConnection();
 		if (connection != null) {
-			PlayerInfo info = connection.getPlayerInfo(uuid);
+			for (UUID id : connection.getOnlinePlayerIds()) {
+				if (out.size() >= MAX_SENDER_CANDIDATES) {
+					break;
+				}
+				if (!id.equals(self)) {
+					out.add(id);
+				}
+			}
+		}
+		return out;
+	}
+
+	private Component render(Vault vault, Vault.ChannelInfo info, MessageCrypto.Opened opened, String text, Trust trust,
+			boolean serverNamedSender, String transportName) {
+		String name = displayName(opened.sender(), transportName, vault);
+		String sentAt = LocalTime.ofInstant(Instant.ofEpochMilli(opened.timestampMs()), ZoneId.systemDefault()).format(TIME);
+		boolean direct = info.contact() != null;
+		ChatFormatting badgeColor = switch (trust) {
+			case VERIFIED, SELF -> ChatFormatting.GREEN;
+			case KNOWN -> ChatFormatting.AQUA;
+			case UNVERIFIED -> ChatFormatting.GOLD;
+		};
+		String trustText = switch (trust) {
+			case VERIFIED -> "Signed by a verified contact";
+			case KNOWN -> "Signed by a contact (fingerprint not yet verified)";
+			case SELF -> "Sent by you";
+			case UNVERIFIED -> "Sender is not one of your contacts: anyone with the group key could have written this";
+		};
+		MutableComponent hover = Component.literal(direct ? "Private message (only you two can read it)\n"
+				: "Group message (key: " + info.group().key().fingerprint() + ")\n").withStyle(ChatFormatting.AQUA)
+				.append(Component.literal(trustText + "\n").withStyle(badgeColor))
+				.append(Component.literal("Sent at " + sentAt + "\n").withStyle(ChatFormatting.GRAY))
+				.append(Component.literal(serverNamedSender ? "Server-reported sender matches"
+						: "Server sent this as a system line").withStyle(ChatFormatting.GRAY));
+		String badgeText = direct ? "[DM] " : (trust == Trust.UNVERIFIED ? "[E2E?] " : "[E2E] ");
+		MutableComponent badge = Component.literal(badgeText)
+				.withStyle(style -> style.withColor(badgeColor).withHoverEvent(new HoverEvent.ShowText(hover)));
+		String who;
+		if (direct) {
+			who = trust == Trust.SELF ? "you → " + ChatText.sanitizeForDisplay(info.contact().name())
+					: ChatText.sanitizeForDisplay(name) + " → you";
+		} else {
+			who = ChatText.sanitizeForDisplay(name);
+		}
+		return badge.append(Component.literal("<" + who + "> ")
+				.withStyle(direct ? ChatFormatting.LIGHT_PURPLE : ChatFormatting.AQUA))
+				.append(Component.literal(ChatText.sanitizeForDisplay(text)).withStyle(ChatFormatting.WHITE));
+	}
+
+	private static String displayName(UUID sender, String transportName, Vault vault) {
+		if (transportName != null) {
+			return transportName;
+		}
+		Optional<Vault.Contact> c = vault.contactForUuid(sender);
+		if (c.isPresent()) {
+			return c.get().name();
+		}
+		ClientPacketListener connection = Minecraft.getInstance().getConnection();
+		if (connection != null) {
+			PlayerInfo info = connection.getPlayerInfo(sender);
 			if (info != null) {
 				return info.getProfile().name();
 			}
 		}
-		return "?" + uuid.toString().substring(0, 8);
+		return "?" + sender.toString().substring(0, 8);
+	}
+
+	private static UUID selfUuid() {
+		ClientPacketListener connection = Minecraft.getInstance().getConnection();
+		return connection == null ? null : connection.getLocalGameProfile().id();
+	}
+
+	private void warn(String text) {
+		long now = System.currentTimeMillis();
+		if (now - lastWarningAt > 5000) {
+			lastWarningAt = now;
+			ChatUi.error(text);
+		}
 	}
 }

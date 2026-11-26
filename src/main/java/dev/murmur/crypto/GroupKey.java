@@ -6,15 +6,11 @@ import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Arrays;
-import java.util.Base64;
-import java.util.Locale;
 import java.util.Optional;
-import javax.crypto.Mac;
-import javax.crypto.spec.SecretKeySpec;
 
 /**
- * A shared 256-bit group key and the purpose-separated sub-keys derived from it with HKDF-SHA256.
- * The master key itself is never used directly for encryption or tagging.
+ * A shared 256-bit group key. The master key is never used directly: {@link #channel(String)} derives
+ * purpose-separated sub-keys with HKDF.
  *
  * <p>Export format: {@code murmur-key-v1:<base64url(key || check)>} where {@code check} is a 4-byte
  * checksum that catches copy/paste mistakes. It is not a security feature.
@@ -23,16 +19,12 @@ public final class GroupKey implements AutoCloseable {
 	public static final int KEY_BYTES = 32;
 	public static final String EXPORT_PREFIX = "murmur-key-v1:";
 
-	private static final byte[] SALT = bytes("murmur/v1/hkdf-salt");
-	private static final byte[] INFO_ENC = bytes("murmur/v1/enc");
-	private static final byte[] INFO_TAG = bytes("murmur/v1/tag");
-	private static final byte[] INFO_FINGERPRINT = bytes("murmur/v1/fingerprint");
-	private static final byte[] CHECK_LABEL = bytes("murmur/v1/check");
+	private static final byte[] SALT = ascii("murmur/v1/hkdf-salt");
+	private static final byte[] INFO_FINGERPRINT = ascii("murmur/v1/fingerprint");
+	private static final byte[] CHECK_LABEL = ascii("murmur/v1/check");
 	private static final int CHECK_BYTES = 4;
 
 	private final byte[] master;
-	private final byte[] encKey;
-	private final byte[] tagKey;
 	private final String fingerprint;
 	private volatile boolean destroyed;
 
@@ -41,10 +33,8 @@ public final class GroupKey implements AutoCloseable {
 			throw new IllegalArgumentException("group key must be 32 bytes");
 		}
 		this.master = masterKey.clone();
-		this.encKey = Hkdf.derive(SALT, master, INFO_ENC, 32);
-		this.tagKey = Hkdf.derive(SALT, master, INFO_TAG, 32);
 		byte[] fp = Hkdf.derive(SALT, master, INFO_FINGERPRINT, 10);
-		this.fingerprint = formatFingerprint(fp);
+		this.fingerprint = Fingerprints.format(fp);
 		Arrays.fill(fp, (byte) 0);
 	}
 
@@ -72,8 +62,7 @@ public final class GroupKey implements AutoCloseable {
 		if (!compact.startsWith(EXPORT_PREFIX)) {
 			return Optional.empty();
 		}
-		String body = compact.substring(EXPORT_PREFIX.length());
-		Optional<byte[]> decoded = Base64Url.decode(body);
+		Optional<byte[]> decoded = Base64Url.decode(compact.substring(EXPORT_PREFIX.length()));
 		if (decoded.isEmpty()) {
 			return Optional.empty();
 		}
@@ -84,9 +73,8 @@ public final class GroupKey implements AutoCloseable {
 			}
 			byte[] raw = Arrays.copyOf(all, KEY_BYTES);
 			try {
-				byte[] expected = check(raw);
 				byte[] actual = Arrays.copyOfRange(all, KEY_BYTES, all.length);
-				if (!MessageDigest.isEqual(expected, actual)) {
+				if (!MessageDigest.isEqual(check(raw), actual)) {
 					return Optional.empty();
 				}
 				return Optional.of(new GroupKey(raw));
@@ -105,10 +93,16 @@ public final class GroupKey implements AutoCloseable {
 		System.arraycopy(master, 0, all, 0, KEY_BYTES);
 		System.arraycopy(check(master), 0, all, KEY_BYTES, CHECK_BYTES);
 		try {
-			return EXPORT_PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(all);
+			return EXPORT_PREFIX + Base64Url.encode(all);
 		} finally {
 			Arrays.fill(all, (byte) 0);
 		}
+	}
+
+	/** Derives this key's channel sub-keys. The caller owns (and should close) the result. */
+	public ChannelKeys channel(String label) {
+		ensureAlive();
+		return ChannelKeys.group(master, label);
 	}
 
 	/** Short public hash of the key, for comparing out-of-band (e.g. by voice). Safe to show. */
@@ -116,28 +110,8 @@ public final class GroupKey implements AutoCloseable {
 		return fingerprint;
 	}
 
-	/** Computes the 4-byte disguise tag HMAC-SHA256(tagKey, nonce)[0..4]. */
-	byte[] tag(byte[] nonce, int length) {
-		ensureAlive();
-		try {
-			Mac mac = Mac.getInstance("HmacSHA256");
-			mac.init(new SecretKeySpec(tagKey, "HmacSHA256"));
-			byte[] full = mac.doFinal(nonce);
-			byte[] out = Arrays.copyOf(full, length);
-			Arrays.fill(full, (byte) 0);
-			return out;
-		} catch (GeneralSecurityException e) {
-			throw new IllegalStateException("HMAC-SHA256 unavailable", e);
-		}
-	}
-
-	SecretKeySpec encryptionKey() {
-		ensureAlive();
-		return new SecretKeySpec(encKey, "AES");
-	}
-
 	public boolean sameKeyAs(GroupKey other) {
-		return other != null && MessageDigest.isEqual(master, other.master);
+		return other != null && !destroyed && !other.destroyed && MessageDigest.isEqual(master, other.master);
 	}
 
 	/** Best-effort wipe of key material in memory (the JVM may still hold transient copies). */
@@ -145,8 +119,6 @@ public final class GroupKey implements AutoCloseable {
 	public void close() {
 		destroyed = true;
 		Arrays.fill(master, (byte) 0);
-		Arrays.fill(encKey, (byte) 0);
-		Arrays.fill(tagKey, (byte) 0);
 	}
 
 	public boolean isDestroyed() {
@@ -163,25 +135,13 @@ public final class GroupKey implements AutoCloseable {
 		try {
 			MessageDigest sha = MessageDigest.getInstance("SHA-256");
 			sha.update(CHECK_LABEL);
-			byte[] digest = sha.digest(raw);
-			return Arrays.copyOf(digest, CHECK_BYTES);
+			return Arrays.copyOf(sha.digest(raw), CHECK_BYTES);
 		} catch (GeneralSecurityException e) {
 			throw new IllegalStateException("SHA-256 unavailable", e);
 		}
 	}
 
-	private static String formatFingerprint(byte[] fp) {
-		StringBuilder sb = new StringBuilder();
-		for (int i = 0; i < fp.length; i += 2) {
-			if (i > 0) {
-				sb.append('-');
-			}
-			sb.append(String.format(Locale.ROOT, "%02X%02X", fp[i], fp[i + 1]));
-		}
-		return sb.toString();
-	}
-
-	private static byte[] bytes(String s) {
+	private static byte[] ascii(String s) {
 		return s.getBytes(StandardCharsets.US_ASCII);
 	}
 

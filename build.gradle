@@ -15,10 +15,26 @@ dependencies {
 	implementation "net.fabricmc:fabric-loader:${project.loader_version}"
 	implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
 
-	// Crypto uses only the JDK (javax.crypto), so there are no third-party runtime libraries to bundle.
+	// AES-GCM, HKDF, X25519 and Ed25519 come from the JDK. BouncyCastle is used only for Argon2id
+	// (keystore password hashing), via its lightweight API; it is bundled jar-in-jar and never registered
+	// as a global JCA provider.
+	implementation "org.bouncycastle:bcprov-jdk18on:${project.bouncycastle_version}"
+	include "org.bouncycastle:bcprov-jdk18on:${project.bouncycastle_version}"
 	testImplementation platform("org.junit:junit-bom:${project.junit_version}")
 	testImplementation "org.junit.jupiter:junit-jupiter"
 	testRuntimeOnly "org.junit.platform:junit-platform-launcher"
+}
+
+// End-to-end client tests: `./gradlew runClientGameTest` boots the real game, creates a world and drives
+// the whole pipeline (see src/gametest).
+fabricApi {
+	configureTests {
+		createSourceSet = true
+		modId = "murmur-gametest"
+		enableGameTests = false
+		enableClientGameTests = true
+		eula = true
+	}
 }
 
 processResources {

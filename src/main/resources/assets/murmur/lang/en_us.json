@@ -1,4 +1,5 @@
 {
 	"key.category.murmur.main": "Murmur (encrypted chat)",
-	"key.murmur.toggle": "Toggle encrypted chat"
+	"key.murmur.toggle": "Toggle encrypt-all",
+	"key.murmur.menu": "Open Murmur menu"
 }
