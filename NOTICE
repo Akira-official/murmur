@@ -1,0 +1,8 @@
+Murmur
+Copyright 2026 Akira-official
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The Murmur jar bundles Bouncy Castle (bcprov-jdk18on), unmodified, from
+https://www.bouncycastle.org/, which is distributed under the Bouncy Castle
+Licence (an MIT-style licence): https://www.bouncycastle.org/licence.html

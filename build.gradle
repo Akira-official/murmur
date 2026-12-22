@@ -70,7 +70,7 @@ test {
 jar {
 	def projectName = project.name
 	inputs.property "projectName", projectName
-	from("LICENSE") {
+	from(["LICENSE", "NOTICE"]) {
 		rename { "${it}_$projectName" }
 	}
 }

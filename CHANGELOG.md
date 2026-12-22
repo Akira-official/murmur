@@ -20,6 +20,7 @@ Messages are compatible with 1.0.0.
 - The in-game test now covers private messages, rejoining and clock differences, and reads `latest.log` itself. GitHub runs the tests on every push.
 
 ### Changed
+- The license is now Apache 2.0 instead of MIT.
 - The settings screen keeps what you typed when the window is resized.
 - Corrected the docs and the paper: the log check was manual before this version, the test doesn't click every button, `[DM]` badges aren't purple, and one-line messages have a few fixed sizes rather than one.
 

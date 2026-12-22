@@ -4,8 +4,8 @@
 	"version": "${version}",
 	"name": "Murmur",
 	"description": "Client-side end-to-end encrypted chat. Only friends who share your key can read your messages.",
-	"authors": ["Murmur contributors"],
-	"license": "MIT",
+	"authors": ["Akira-official"],
+	"license": "Apache-2.0",
 	"icon": "assets/murmur/icon.png",
 	"environment": "client",
 	"entrypoints": {

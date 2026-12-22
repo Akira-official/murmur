@@ -6,7 +6,7 @@
 
 **End-to-end encrypted chat for Minecraft. Client-side only, no server plugin.**
 
-Minecraft 26.3 and 26.4 · Fabric · Java 25 · MIT · Beta
+Minecraft 26.3 and 26.4 · Fabric · Java 25 · Apache 2.0 · Beta
 
 </div>
 
@@ -90,13 +90,10 @@ You can also bind keys for the menu and for encrypt-all in **Options → Control
 
 ```mermaid
 flowchart LR
-    A[Your message] --> B[Compress and pad]
-    B --> C[Sign: Ed25519<br>Encrypt: AES-256-GCM]
-    C --> D[Split and disguise]
-    D --> S[(Server sees<br>only gibberish)]
-    S --> E[Recognise and rejoin]
-    E --> F[Decrypt, check signature<br>and freshness]
-    F --> G[Friend reads it]
+    A[You type<br>a message] --> B[Sign, encrypt<br>and disguise]
+    B --> S[(Server sees<br>gibberish)]
+    S --> C[Decrypt<br>and check]
+    C --> D[Your friend<br>reads it]
 ```
 
 Everything is built from standard cryptography: AES-256-GCM, HKDF-SHA256, X25519 and Ed25519 from Java itself, and Argon2id from BouncyCastle.
@@ -127,4 +124,4 @@ To build against 26.3, add `-Pminecraft_version=26.3 -Pfabric_api_version=0.170.
 
 ## License
 
-[MIT](LICENSE). Not affiliated with Mojang or Microsoft.
+[Apache License 2.0](LICENSE). Bundled software is listed in [NOTICE](NOTICE). Not affiliated with Mojang or Microsoft.
