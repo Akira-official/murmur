@@ -1,18 +1,18 @@
 # Design Decisions
 
-## D1. Target versions (checked 2026-11-26 against meta.fabricmc.net and the official Fabric template)
+## D1. Target versions (checked 2026-12-22 against meta.fabricmc.net and the official Fabric template)
 | Item | Version |
 |---|---|
-| Minecraft | **26.3**, the latest stable. It ships unobfuscated, so the code uses official Mojang names directly |
-| Fabric Loader / API / Loom | 0.20.1 / 0.167.0+26.3 / 1.19.4 |
-| Gradle | 9.8.2. The wrapper jar SHA-256 was checked against services.gradle.org, and the distribution checksum is pinned |
+| Minecraft | **26.3 and 26.4.x**, from one jar, built against 26.4.1. Both ship unobfuscated, so the code uses official Mojang names directly |
+| Fabric Loader / API / Loom | 0.20.1 / 0.170.0 / 1.20.2 |
+| Gradle | 9.9.4. The wrapper jar SHA-256 was checked against services.gradle.org, and the distribution checksum is pinned |
 | Java | 25 |
 | BouncyCastle | bcprov-jdk18on 1.87. Used only for Argon2id |
 
-Only one Minecraft version is supported. Everything that depends on the game lives in `chat/`, `command/`, `gui/` and `MurmurClient`, and all hooks go through Fabric API events. Porting to another version should mostly mean bumping versions and fixing GUI widget calls.
+The compiled classes are the same whether built for 26.3 or 26.4.1 (compared file by file), and the in-game test passes on both. The one API difference is Fabric's `HudElement` method, handled in `StatusHud`. Everything that depends on the game lives in `chat/`, `command/`, `gui/` and `MurmurClient`, and all hooks go through Fabric API events. Porting to another version should mostly mean bumping versions and fixing GUI widget calls.
 
-## D2. Hooks: Fabric API events only, no mixins
-Each event below was checked with `javap` against the actual 26.3 artifacts.
+## D2. Hooks: Fabric API events, plus one mixin
+Each event below was checked with `javap` against the actual game and Fabric API jars. The single mixin (`ChatComponentMixin`) keeps decrypted lines out of `latest.log`, because no event covers that.
 - **Outgoing chat:** `ClientSendMessageEvents.ALLOW_CHAT`, which runs at the start of `ClientPacketListener.sendChat`. Murmur cancels the plaintext and later sends its own ciphertext through `sendChat`. A flag stops that ciphertext from being encrypted a second time when it passes back through the event.
 - **Incoming player chat:** `ClientReceiveMessageEvents.ALLOW_CHAT`. Murmur reads `signedContent()`, which is the raw text the sender typed, before any server decoration.
 - **Incoming system chat:** `ClientReceiveMessageEvents.ALLOW_GAME`, used when plugins resend chat as system lines. Action-bar overlay messages are ignored.
@@ -78,7 +78,7 @@ T     = HMAC(K_tag, H' | D)[0..4]
 - **A pairwise channel** only carries messages from that contact (or from me), and the signature must verify against that contact's key.
 - **A sender who is a known contact** must sign with exactly the identity key on file. An unsigned message or a bad signature is rejected and the player is warned of a possible impersonation. This is the Phase 3 impersonation check, and it's covered by unit tests and the in-game test.
 - **An unknown sender in the group channel** is shown with a gold `[E2E?]` badge, or hidden if "hide non-contacts" is on.
-- **Replay and freshness:** the timestamp must be within ±5 minutes, and nonces are remembered for 10 minutes, up to 4096. A late duplicate frame is caught by the reassembler.
+- **Replay and freshness:** the timestamp must be within ±5 minutes, and nonces are remembered for 10 minutes, up to 4096. A late duplicate frame is caught by the reassembler. The check runs after the signature check. A message outside the time window is reported to the player, because the usual cause is a wrong computer clock.
 
 ## D8. Identities and contacts
 - **What an identity contains:** name, UUID, X25519 public key, Ed25519 public key and a checksum, exported as `murmur-id-v1:…`. The fingerprint is SHA-256 of both public keys, shown as 5 groups of 4 hex digits.
@@ -109,7 +109,10 @@ The 0.1.0 config (`configVersion` 1) stored the group key in plaintext. Here's h
 
 ## D11. Fail-closed UX
 - **Encrypted messages are never sent as plaintext.** This applies to anything with the group prefix, the direct prefix or encrypt-all mode on. If there's no vault, no key or no contact, if the message is too long, if the send queue is full or if an exception happens, nothing is sent. The player sees a red reason, and Up arrow brings back their text.
-- **Encrypt-all never persists.** It isn't saved, and it switches off on disconnect and on lock.
+- **Encrypt-all never switches itself off mid-session.** It stays on when you disconnect, change servers or lock (locked means messages are blocked). It isn't saved, so it is off when Minecraft starts. A label on screen shows the current mode.
+- **Near misses are held back** (`codec/SendRouter`). Prefixes match in any letter case. Text that starts like a prefix but is malformed (`@ehi`, `@ e hi`) isn't sent; sending it again within 15 seconds sends it as plain text. The cost is that real mentions starting with `@e`, such as `@everyone`, need a second Enter.
+- **Commands are never encrypted,** so in encrypt-all mode `/msg`, `/tell`, `/r` and similar are held back the same way. The list covers vanilla and common plugin commands; an unusual custom chat command is not caught.
+- **Other mods:** Fabric tells every installed mod about outgoing chat, so another mod on your own PC can see text before it is encrypted. Murmur can't prevent that.
 - **No secrets in commands.** Fabric forwards client commands it can't parse to the server, so nothing secret is ever a command argument. Keys and identities move only through the clipboard, and importing a key clears the clipboard.
 
 ## D12. Display safety

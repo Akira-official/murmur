@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.1.0-beta.1
+Messages are compatible with 1.0.0.
+
+### Fixed: text could be sent unencrypted by accident
+- `@E hi` and ` @e hi` are now encrypted. Mistyped prefixes such as `@ehi` are held back instead of being sent as normal chat.
+- With encrypt-all on, `/msg`, `/tell`, `/r` and similar commands are held back, because commands can't be encrypted.
+- Encrypt-all stays on when you disconnect, change servers or lock. Before, it switched off silently.
+
+### Fixed: messages could vanish
+- If a friend's clock is more than 5 minutes off, Murmur now says so instead of silently hiding the message.
+- A damaged multi-line message is now reported.
+
+### Added
+- Minecraft 26.4 support. One jar runs on 26.3 and 26.4.x.
+- An on-screen label showing whether chat is being encrypted.
+- Private messages relayed from another server of the same network can be read even if the contact isn't in your player list.
+- A mod icon.
+- The in-game test now covers private messages, rejoining and clock differences, and reads `latest.log` itself. GitHub runs the tests on every push.
+
+### Changed
+- The settings screen keeps what you typed when the window is resized.
+- Corrected the docs and the paper: the log check was manual before this version, the test doesn't click every button, `[DM]` badges aren't purple, and one-line messages have a few fixed sizes rather than one.
+
 ## 1.0.0: Phases 2–5
 Messages from 0.1.0 can't be read by 1.0.0. The message format changed (Envelope v1 became message layer v2 plus frames), and 0.1.0 was never released.
 

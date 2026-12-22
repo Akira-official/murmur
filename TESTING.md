@@ -1,13 +1,14 @@
 # Testing
 
 ## 1. Automated
-### Unit tests: `./gradlew test` (67 tests, about 2 s)
+### Unit tests: `./gradlew test` (74 tests, about 2 s)
 | Area | What is covered |
 |---|---|
 | HKDF | RFC 5869 test vectors 1 and 3; invalid lengths |
 | Argon2id | RFC 9106 §5.3 test vector; determinism; bounds on parameters |
 | Message layer | Round trip; padding; sender UUID bound as AAD; every single-bit flip; wrong channel; 1000 encryptions of the same text are all different; signature data; size limits; 10k fuzz inputs; group and pair channels kept separate |
 | Codec | base64url strictness; words round trip at every valid size; both styles across many message lengths; Unicode; out-of-order and duplicate frames; finding frames in decorated server lines; padding hides length; messages too long are refused; outsiders and garbage (random characters, random wordlist words) find nothing; mutated lines; no shared prefix across 1000 encryptions; chi-square byte uniformity; decompression bombs and trailing junk |
+| Send routing | Prefixes in any case; mistyped prefixes held back; ordinary chat untouched; encrypt-all never yields plain text; chat commands caught |
 | Reassembler | Any arrival order; late duplicates; conflicting frames; frame-count mismatch; timeouts; bounded under a 100k-frame flood; tag and mask catch every bit flip |
 | Identity | Ed25519 sign and verify; pairwise channel matches on both sides; identity export checksum; stored keys checked for consistency; offline-mode UUID; **impersonation by another key holder is rejected**; **replays are rejected**; a DM can only be read by that contact |
 | Keystore | Round trip; wrong password; **tamper detection** (header, salt, nonce, ciphertext); crafted KDF parameters refused; no plaintext in the file; rotation; contact rules (self, duplicate, same name, changed keys) |
@@ -15,7 +16,7 @@
 | Architecture | `crypto` and `codec` have no Minecraft, Fabric or logging imports; **no secrets in log calls** and no stdout prints (grep test) |
 
 ### In-game end-to-end test: `./gradlew runClientGameTest`
-This boots the real 26.3 client, creates a singleplayer world, and records on the server every chat line it receives.
+This boots the real client (26.4.1 by default), creates a singleplayer world, and records on the server every chat line it receives.
 1. Before setup, `@e …` is blocked, and the **server never sees the plaintext**.
 2. The keystore is created. Argon2id runs off-thread, and the file is written.
 3. The `/murmur key generate` client command works and isn't sent to the server.
@@ -30,19 +31,27 @@ This boots the real 26.3 client, creates a singleplayer world, and records on th
 12. The keystore file contains no readable key or identity strings.
 13. **GUI:** menu, keys (rotate plus confirm), contacts (import from clipboard, verify plus confirm), settings (toggle plus save) and the password screen all work. Screenshots are saved to `build/run/clientGameTest/screenshots/`. Contacts and rotated keys survive a lock/unlock cycle.
 
-The test also checks the game's console output: decrypted text never appears in the log.
+14. **Private message out:** `@>Alex …` shows as `[DM]`. Alex's keys open what the server received, and the group key doesn't.
+15. **Private message in:** a reply from Alex, relayed as a system line, is decrypted and shown.
+16. **Clock difference:** a message with a time 20 minutes off isn't shown, and the player is told why.
+17. **Rejoining:** encrypt-all is still on after leaving and joining a world, and typed text is encrypted.
+18. **Log file:** the test reads the real `latest.log` and fails if any decrypted text is in it.
 
-Last run: 2026-11-26. Every step passed, and the log contained no plaintext.
+Steps 6 and 10 also cover `/msg` in encrypt-all mode, mistyped prefixes, and typing while locked. "Alex" is simulated by the test, not a second game client.
+
+To run on 26.3, add `-Pminecraft_version=26.3 -Pfabric_api_version=0.170.0+26.3`.
+
+Last run: 2026-12-22 on 26.3 and 26.4.1. Every step passed on both.
 
 ## 2. Manual tests (need several real accounts)
 These can't be automated in a dev environment, which uses offline accounts that can't sign chat.
 - [ ] A and B share a group key. A sends `@e hi`. B sees `[E2E] <A> hi`, and C (no Murmur) sees gibberish.
-- [ ] A and B exchange identities and verify each other. `@>B secret` reaches only B, and the badge is purple `[DM]`.
+- [ ] A and B exchange identities and verify each other. `@>B secret` reaches only B, with a `[DM]` badge and a purple name.
 - [ ] C holds the group key but isn't A's contact, and tries to impersonate A. B sees a red "Rejected… impersonation" warning.
 - [ ] On an online-mode server with `enforce-secure-profile=true` (signed chat), messages work. Record the result: ____
 - [ ] With `enforce-secure-profile=false`, messages work. Record the result: ____
 - [ ] On a server with a chat-format plugin (chat relayed as system lines), messages work and show "Server sent this as a system line" in the hover.
-- [ ] On a clean machine (a fresh `.minecraft` with only Fabric Loader, Fabric API and `murmur-1.0.0.jar`), the game starts, `/murmur setup` works, and messages send.
+- [ ] On a clean machine (a fresh `.minecraft` with only Fabric Loader, Fabric API and the Murmur jar), the game starts, `/murmur setup` works, and messages send.
 - [ ] A long 8-line message on a busy server: no spam kick, at the default 1100 ms delay.
 
 ## 3. Security checklist (plan §8)

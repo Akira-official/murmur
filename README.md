@@ -1,97 +1,130 @@
-# Murmur: client-side encrypted chat (Fabric, Minecraft 26.3)
+<div align="center">
 
-You type a normal message. Murmur encrypts it and sends random-looking text to global chat. Friends who have Murmur and the right key see your original message with an **[E2E]** badge. Everyone else, including the server, only sees gibberish.
+<img src="src/main/resources/assets/murmur/icon.png" width="96" alt="Murmur icon: a speech bubble with a padlock">
 
-The server needs no plugin.
+# Murmur
 
-> ⚠️ **Check the server's rules before you use this.** Many servers ban or auto-moderate obfuscated chat, and anti-spam can trigger on gibberish. Moderators reviewing a report will only see gibberish too. Murmur has no features for getting around moderation.
+**End-to-end encrypted chat for Minecraft. Client-side only, no server plugin.**
+
+Minecraft 26.3 and 26.4 · Fabric · Java 25 · MIT · Beta
+
+</div>
+
+![The same chat twice: readable with the key, random characters without it](docs/images/comparison.png)
+
+You type a normal message. Murmur encrypts it on your computer and sends random-looking text to chat. Friends with Murmur and the right key see your message. Everyone else, including the server, sees gibberish.
+
+> [!WARNING]
+> **Check the server's rules first.** Many servers ban or auto-moderate unreadable chat, and moderators can't read it when handling a report. Murmur has no features for getting around moderation.
+
+> [!NOTE]
+> **This is a beta.** The automated tests run in the real game, but it hasn't been tested between two real players or on a server that requires signed chat. The security design hasn't been reviewed by an outside expert.
+
+## Features
+
+- **Group chat** with a shared key, and **private messages** only one friend can read
+- **Signed messages**, so nobody can fake a message from one of your contacts
+- **Keys encrypted on disk** with your master password
+- **Fails safe:** if a message can't be encrypted, it isn't sent
+- **Two looks** for encrypted text: random characters, or made-up words like `kabo zemi rotu`
+- Decrypted messages are kept out of Minecraft's log file
 
 ## Install
-1. Install Fabric Loader 0.20.1 or newer for Minecraft **26.3**, plus **Fabric API**.
-2. Put `murmur-1.0.0.jar` into your `mods/` folder. Murmur needs Java 25, which the 26.3 launcher already provides.
 
-## First-time setup (about 2 minutes)
-1. **Create your keystore.** In game, type `/murmur setup` and choose a master password (at least 8 characters). This password encrypts your keys on disk. **It can't be recovered**, so don't forget it.
-2. **Choose how to talk:**
-   - **Group chat** (everyone who has the group key can read it):
-     1. One person opens `/murmur menu`, then **Group keys → Generate new key → Copy sending key**.
-     2. Send that key to friends **outside Minecraft**, for example in a private DM.
-     3. Each friend copies the key, then clicks **Import from clipboard** in their own Group keys screen.
-     4. Everyone compares the key fingerprint by voice.
-   - **Contacts** (you verify each other personally, and you can send private messages):
-     1. Open **Contacts → Copy my identity** and send it to a friend. Your identity isn't secret.
-     2. Your friend copies it and clicks **Import from clipboard**.
-     3. You both read your fingerprints aloud on a call. If they match, press **Verify**.
-3. **Chat.**
+1. Install [Fabric Loader](https://fabricmc.net/use/) 0.20.1 or newer and [Fabric API](https://modrinth.com/mod/fabric-api).
+2. Download the Murmur jar from this repository's **Releases** page and put it in your `mods` folder. Skip the `-sources` jar.
 
-| What you type | Who can read it |
+## Set up
+
+1. In game, type `/murmur setup` and choose a master password. **It can't be recovered**, so don't lose it.
+2. Pick how you want to talk:
+
+**Group chat.** One person opens `/murmur menu` → **Group keys** → **Generate new key** → **Copy sending key** and sends it to friends *outside Minecraft*. Each friend copies it and clicks **Import from clipboard**. Compare the fingerprint by voice.
+
+**Private messages.** Each of you opens **Contacts** → **Copy my identity** and sends it to the other, who clicks **Import from clipboard**. Read your fingerprints to each other on a call, and press **Verify** if they match.
+
+<p align="center">
+<img src="docs/images/menu.png" width="49%" alt="Murmur main menu">
+<img src="docs/images/contacts.png" width="49%" alt="Contacts screen with a verified contact">
+<img src="docs/images/keys.png" width="49%" alt="Group keys screen">
+<img src="docs/images/settings.png" width="49%" alt="Settings screen">
+</p>
+
+## Chat
+
+| Type this | Who can read it |
 |---|---|
 | `@e meet at spawn` | Everyone with the group key |
-| `@>Steve where are you?` | Only Steve (he must be one of your contacts) |
-| anything, with **encrypt-all ON** (`/murmur on` or a key you bind) | Everyone with the group key |
+| `@>Alex where are you?` | Only Alex |
+| anything, after `/murmur on` | Everyone with the group key |
 
-Each time you start Minecraft, type `/murmur unlock`, or open the menu, and enter your master password.
+A label at the top left shows whether your chat is being encrypted. Type `/murmur unlock` each time you start Minecraft.
 
-## What the badges mean
-Hover over a badge for details.
+If you mistype a prefix (`@ehi`), or use `/msg` while everything should be encrypted, Murmur holds the text back. Send it again within 15 seconds if you really want it in plain text.
 
 | Badge | Meaning |
 |---|---|
-| green `[E2E]` | Signed by a contact you verified, or sent by you |
-| aqua `[E2E]` | Signed by a contact you haven't verified yet |
-| gold `[E2E?]` | The sender isn't one of your contacts. Anyone with the group key could have written it. |
-| purple `[DM]` | A private message between you and one contact |
+| 🟢 `[E2E]` / `[DM]` green | From a contact you verified, or from you |
+| 🔵 `[E2E]` / `[DM]` aqua | From a contact you haven't verified yet |
+| 🟡 `[E2E?]` gold | Not a contact. Anyone with the group key could have written it. |
 
-You'll also see red warnings when Murmur rejects something:
-- an impersonation attempt (a bad signature)
-- a message that was incomplete or tampered with
+<details>
+<summary><b>All commands</b></summary>
 
-## Commands
-All of these run on your computer. Nothing is sent to the server.
-| Command | |
+| Command | What it does |
 |---|---|
 | `/murmur` | Shows the current status |
-| `/murmur menu` | Opens the main screen (keys, contacts, settings, lock) |
-| `/murmur setup`, `unlock`, `lock` | Creates, opens, or closes your keystore |
-| `/murmur on`, `off`, `toggle` | Turns encrypt-all on or off. It always starts off. |
-| `/murmur key` (`generate`, `rotate`, `import`, `export`, `fingerprint`) | Manages group keys. Import and export use the clipboard. |
-| `/murmur id export`, `/murmur id fingerprint` | Shares or shows your identity |
+| `/murmur menu`, `settings` | Opens the main menu or settings |
+| `/murmur setup`, `unlock`, `lock` | Creates, opens or closes your keystore |
+| `/murmur on`, `off`, `toggle` | Encrypts everything you type, or stops |
+| `/murmur key` | Opens the group keys screen. Also `generate`, `rotate`, `import`, `export`, `fingerprint` |
+| `/murmur id export`, `id fingerprint` | Copies or shows your identity |
 | `/murmur contacts` | Opens the contacts screen |
 | `/murmur contact import`, `list`, `verify <name>`, `unverify <name>`, `remove <name>` | Manages contacts |
-| `/murmur settings` | Changes display, look, prefixes, delay and line limit |
 
-Two key bindings, both unbound by default, can be set in **Options → Controls → Murmur**: *Toggle encrypt-all* and *Open Murmur menu*.
+You can also bind keys for the menu and for encrypt-all in **Options → Controls**.
 
-## Settings
-- **Display:** either *replace the gibberish* (the default) or *show the decrypted message below the gibberish*.
-- **Look:** *random characters* (the default, fewer lines) or *random words*. Words mode takes about 2.5× more lines. Friends can read either style no matter which one you pick.
-- **Delay between lines:** default 1100 ms. Long messages are split into several lines, and this delay keeps you under spam limits.
-- **Max lines per message:** default 8.
-- **Group messages from non-contacts:** show them (marked) or hide them.
+</details>
 
-## Security model
-- **Encryption:** AES-256-GCM with a fresh random nonce for every message. Keys are separated by purpose with HKDF-SHA256. Key agreement uses X25519 and signatures use Ed25519. The keystore password is hashed with Argon2id. All of these are standard, vetted building blocks from the JDK or BouncyCastle; nothing is custom-made.
-- **Disguise:** no fixed prefix or marker. The same message looks different every time, and lines are padded to fixed sizes.
-- **Integrity:** every message is authenticated. Anything modified, replayed, older than 5 minutes, or carrying a bad signature is discarded.
-- **Identity:** the sender's UUID is bound into the encryption, and contacts' messages must carry their Ed25519 signature. That stops anyone from impersonating a verified contact, even someone else who holds the group key.
-- **No accidental plaintext:** if anything goes wrong while sending (locked, no key, too long, an error), **nothing is sent** and you see why.
-- **Keys at rest:** stored in `config/murmur-keystore.dat`, encrypted with your master password. They're never sent in chat, never typed as command arguments, and never written to logs. Decrypted messages are kept out of `latest.log` as well.
-- **No lag:** each chat line costs one fast hash check, and the slow password hashing runs in the background.
+## How it works
 
-## Known limitations
-- **Metadata is visible:** who sends messages, when, how often, and roughly how long they are (partly hidden by padding).
-- **No forward secrecy:** if a key leaks, an attacker who recorded past messages can read them.
-- **Group-key holders can read every group message.** They can't impersonate *contacts*, but they can write as an unknown sender (the gold `[E2E?]` badge). For private conversations, use `@>name`.
-- **Both sides need Murmur** plus the shared key, or each other's identities.
-- **Servers can still act on the gibberish:** a server that blocks or rewrites it will break messages, and anti-spam may act on it.
-- **Losing your master password means losing your keys.** You'd have to set up again and share new keys.
-- **Supported version:** Minecraft 26.3 only.
-
-## Building from source
+```mermaid
+flowchart LR
+    A[Your message] --> B[Compress and pad]
+    B --> C[Sign: Ed25519<br>Encrypt: AES-256-GCM]
+    C --> D[Split and disguise]
+    D --> S[(Server sees<br>only gibberish)]
+    S --> E[Recognise and rejoin]
+    E --> F[Decrypt, check signature<br>and freshness]
+    F --> G[Friend reads it]
 ```
-./gradlew build             # compiles, runs 67 unit tests, builds build/libs/murmur-1.0.0.jar
-./gradlew runClientGameTest # boots the real game and runs the end-to-end test (see TESTING.md)
-```
-Design notes are in `DECISIONS.md`, the version history is in `CHANGELOG.md`, and the test plan and security checklist are in `TESTING.md`.
 
-License: MIT.
+Everything is built from standard cryptography: AES-256-GCM, HKDF-SHA256, X25519 and Ed25519 from Java itself, and Argon2id from BouncyCastle.
+
+- [Research paper (PDF, 7 pages)](docs/Murmur_Research_Paper.pdf): the full design, with plain-English summaries
+- [DECISIONS.md](DECISIONS.md): why each choice was made
+- [TESTING.md](TESTING.md): what is tested, and the security checklist
+- [CHANGELOG.md](CHANGELOG.md)
+
+## What it can't do
+
+- **Hide that you're talking.** Who writes, when, how often and roughly how much is still visible.
+- **Protect old messages if a key leaks.** Someone who recorded the chat could then read them.
+- **Encrypt commands.** `/msg` is never encrypted; use `@>name`.
+- **Protect you from your own PC.** Other installed mods can see what you type before it is encrypted.
+- **Recover a forgotten master password.** You would have to set up again.
+
+## Build it yourself
+
+Needs JDK 25.
+
+```
+./gradlew build               # compiles and runs the unit tests; the jar lands in build/libs
+./gradlew runClientGameTest   # starts the real game and tests everything end to end
+```
+
+To build against 26.3, add `-Pminecraft_version=26.3 -Pfabric_api_version=0.170.0+26.3`.
+
+## License
+
+[MIT](LICENSE). Not affiliated with Mojang or Microsoft.
