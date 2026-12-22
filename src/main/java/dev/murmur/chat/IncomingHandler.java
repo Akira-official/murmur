@@ -90,17 +90,16 @@ public final class IncomingHandler {
 		if (!(result instanceof Reassembler.Result.Complete complete)) {
 			return showOriginal; // partial or duplicate frame: hidden in replace mode
 		}
-		Optional<MessageCodec.Message> msg = MessageCodec.open(channel, complete.blob(), senderCandidates(transportSender));
+		Optional<MessageCodec.Message> msg = MessageCodec.open(channel, complete.blob(), senderCandidates(vault, transportSender));
 		if (msg.isEmpty()) {
 			// Recognised but undecryptable: wrong sender binding or tampering. Show the raw line for single frames.
-			return hit.get().frame().total() == 1 || showOriginal;
+			if (hit.get().frame().total() > 1) {
+				warn("An encrypted message was damaged or changed on the way and was dropped.");
+				return showOriginal;
+			}
+			return true;
 		}
 		MessageCrypto.Opened opened = msg.get().opened();
-		ReplayGuard.Verdict verdict = state.replayGuard().check(opened.nonce(), opened.timestampMs(),
-				System.currentTimeMillis());
-		if (verdict != ReplayGuard.Verdict.ACCEPT) {
-			return showOriginal;
-		}
 		Optional<Vault.ChannelInfo> info = vault.channelInfo(channel);
 		if (info.isEmpty()) {
 			return true;
@@ -109,6 +108,19 @@ public final class IncomingHandler {
 		if (trust.isEmpty()) {
 			warn("Rejected a message claiming to be from " + displayName(opened.sender(), transportName, vault)
 					+ ": its signature is invalid (possible impersonation).");
+			return showOriginal;
+		}
+		// Checked after the signature, so a forged message can't trigger the clock notice below.
+		long now = System.currentTimeMillis();
+		ReplayGuard.Verdict verdict = state.replayGuard().check(opened.nonce(), opened.timestampMs(), now);
+		if (verdict == ReplayGuard.Verdict.STALE) {
+			long minutes = Math.max(1, Math.abs(now - opened.timestampMs()) / 60_000);
+			warn("Ignored a message from " + displayName(opened.sender(), transportName, vault) + ": its time is about "
+					+ minutes + " min " + (opened.timestampMs() < now ? "behind" : "ahead of") + " your clock. Either one of your "
+					+ "computer clocks is wrong, or someone re-posted an old message.");
+			return showOriginal;
+		}
+		if (verdict == ReplayGuard.Verdict.REPLAY) {
 			return showOriginal;
 		}
 		if (trust.get() == Trust.UNVERIFIED && info.get().group() != null && state.config().requireVerifiedSenders) {
@@ -143,7 +155,7 @@ public final class IncomingHandler {
 		return Optional.of(Trust.UNVERIFIED);
 	}
 
-	private List<UUID> senderCandidates(UUID transportSender) {
+	private static List<UUID> senderCandidates(Vault vault, UUID transportSender) {
 		List<UUID> out = new ArrayList<>();
 		if (transportSender != null) {
 			out.add(transportSender);
@@ -163,6 +175,11 @@ public final class IncomingHandler {
 					out.add(id);
 				}
 			}
+		}
+		// Chat relayed from another server of the same network: contacts may not be in this player list.
+		for (Vault.Contact c : vault.contacts()) {
+			out.add(c.identity().uuid());
+			out.add(c.identity().offlineUuid());
 		}
 		return out;
 	}

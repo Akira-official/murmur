@@ -6,6 +6,7 @@
 	"description": "Client-side end-to-end encrypted chat. Only friends who share your key can read your messages.",
 	"authors": ["Murmur contributors"],
 	"license": "MIT",
+	"icon": "assets/murmur/icon.png",
 	"environment": "client",
 	"entrypoints": {
 		"client": ["dev.murmur.MurmurClient"]
@@ -13,7 +14,7 @@
 	"mixins": ["murmur.mixins.json"],
 	"depends": {
 		"fabricloader": ">=0.20.1",
-		"minecraft": "~26.3",
+		"minecraft": ["~26.3", "~26.4"],
 		"java": ">=25",
 		"fabric-api": "*"
 	}

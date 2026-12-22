@@ -9,6 +9,7 @@ import dev.murmur.command.MurmurCommands;
 import dev.murmur.config.ConfigStore;
 import dev.murmur.gui.MenuScreen;
 import dev.murmur.gui.Screens;
+import dev.murmur.gui.StatusHud;
 import java.nio.file.Path;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
@@ -42,6 +43,7 @@ public final class MurmurClient implements ClientModInitializer {
 		IncomingHandler incoming = new IncomingHandler(state);
 
 		ClientSendMessageEvents.ALLOW_CHAT.register(outgoing::allowSendChatMessage);
+		ClientSendMessageEvents.ALLOW_COMMAND.register(outgoing::allowSendCommand);
 		ClientReceiveMessageEvents.ALLOW_CHAT.register((message, signed, sender, params, receptionTimestamp) ->
 				incoming.allowChat(message, signed, sender));
 		ClientReceiveMessageEvents.ALLOW_GAME.register(incoming::allowGame);
@@ -55,6 +57,8 @@ public final class MurmurClient implements ClientModInitializer {
 				new KeyMapping("key.murmur.toggle", InputConstants.UNKNOWN.getValue(), category));
 		KeyMapping menuKey = KeyMappingHelper.registerKeyMapping(
 				new KeyMapping("key.murmur.menu", InputConstants.UNKNOWN.getValue(), category));
+
+		StatusHud.register(state);
 
 		ClientTickEvents.END_CLIENT_TICK.register(client -> {
 			while (toggleKey.consumeClick()) {
@@ -74,12 +78,15 @@ public final class MurmurClient implements ClientModInitializer {
 			} else if (!state.isUnlocked()) {
 				ChatUi.info("Murmur is locked. Type /murmur unlock to read and send encrypted messages.");
 			}
+			if (state.encryptAll()) {
+				ChatUi.info("Encrypt-all is still ON from before. /murmur off turns it off.");
+			}
 		});
-		// Never carry queued lines or partial messages over to another server.
+		// Never carry queued lines or partial messages over to another server. Encrypt-all stays on, so
+		// reconnecting (or a proxy moving you between servers) can't silently switch you to plain text.
 		ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
 			state.sendQueue().clear();
 			state.reassembler().clear();
-			state.setEncryptAll(false);
 		});
 
 		LOGGER.info("Murmur initialized");

@@ -9,6 +9,7 @@ import dev.murmur.codec.Wordlist;
 import dev.murmur.config.MurmurConfig;
 import dev.murmur.crypto.ChannelKeys;
 import dev.murmur.crypto.Identity;
+import dev.murmur.crypto.PublicIdentity;
 import dev.murmur.gui.ContactsScreen;
 import dev.murmur.gui.KeysScreen;
 import dev.murmur.gui.MenuScreen;
@@ -24,8 +25,11 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
+import net.fabricmc.fabric.api.client.gametest.v1.screenshot.TestScreenshotOptions;
+import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
 import net.fabricmc.fabric.api.message.v1.ServerMessageEvents;
 import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.gui.components.ChatComponent;
 
 /**
  * End-to-end test in the real game: keystore setup, commands, sending (compact + multi-line words),
@@ -37,10 +41,13 @@ public final class MurmurClientGameTest implements FabricClientGameTest {
 
 	private final List<String> serverSaw = new CopyOnWriteArrayList<>();
 	private final List<String> shown = new CopyOnWriteArrayList<>();
+	/** Lines the client received from the server and displayed unchanged. */
+	private final List<String> received = new CopyOnWriteArrayList<>();
 
 	@Override
 	public void runTest(ClientGameTestContext ctx) {
 		ServerMessageEvents.CHAT_MESSAGE.register((message, player, params) -> serverSaw.add(message.signedContent()));
+		ClientReceiveMessageEvents.CHAT.register((message, signed, sender, params, at) -> received.add(message.getString()));
 		ChatUi.setObserver(c -> shown.add(c.getString()));
 		MurmurState state = MurmurClient.state();
 		check(state != null, "mod state available");
@@ -96,7 +103,24 @@ public final class MurmurClientGameTest implements FabricClientGameTest {
 			chat(ctx, "encrypt all works");
 			ctx.waitFor(mc -> shown.stream().anyMatch(s -> s.contains("encrypt all works")), 200);
 			assertServerNeverSaw("encrypt all");
+
+			// 6b. In encrypt-all mode /msg is held back (commands can't be encrypted) unless repeated on purpose.
+			String self0 = ctx.computeOnClient(mc -> mc.getUser().getName());
+			command(ctx, "msg " + self0 + " whisper charlie");
+			ctx.waitTicks(20);
+			check(shownContains("Commands can't be encrypted"), "held-back command explained");
+			check(received.stream().noneMatch(s -> s.contains("whisper charlie")), "/msg did not reach the server");
+			command(ctx, "msg " + self0 + " whisper charlie");
+			ctx.waitFor(mc -> received.stream().anyMatch(s -> s.contains("whisper charlie")), 100);
 			ctx.runOnClient(mc -> state.setEncryptAll(false));
+
+			// 6c. Mistyped prefixes: wrong case still encrypts, a missing space is held back.
+			chat(ctx, "@E upper case delta");
+			ctx.waitFor(mc -> shown.stream().anyMatch(s -> s.startsWith("[E2E]") && s.contains("upper case delta")), 200);
+			chat(ctx, "@etypo delta");
+			ctx.waitTicks(20);
+			check(shownContains("looks like a mistyped"), "typo explained");
+			assertServerNeverSaw("delta");
 
 			// 7. Replay: re-broadcasting an earlier ciphertext as a system line must not display again.
 			long shownBefore = shown.stream().filter(s -> s.contains("hello from murmur")).count();
@@ -122,8 +146,11 @@ public final class MurmurClientGameTest implements FabricClientGameTest {
 			// 10. Lock: keys gone, sending blocked without leaking.
 			ctx.runOnClient(mc -> state.lock());
 			chat(ctx, "@e top secret bravo");
+			ctx.runOnClient(mc -> state.setEncryptAll(true));
+			chat(ctx, "another secret while locked");
 			ctx.waitTicks(20);
 			assertServerNeverSaw("secret");
+			ctx.runOnClient(mc -> state.setEncryptAll(false));
 
 			// 11. Unlock: wrong password fails, right password works.
 			String[] result = new String[1];
@@ -156,19 +183,21 @@ public final class MurmurClientGameTest implements FabricClientGameTest {
 			ctx.clickScreenButton("Back");
 			ctx.waitForScreen(MenuScreen.class);
 
-			String friendId = Identity.generate().publicIdentity("Friend_1", UUID.randomUUID()).export();
+			Identity friend = Identity.generate();
+			UUID friendUuid = UUID.randomUUID();
+			String friendId = friend.publicIdentity("Alex", friendUuid).export();
 			ctx.runOnClient(mc -> mc.keyboardHandler.setClipboard(friendId));
 			ctx.clickScreenButton("Contacts (0)");
 			ctx.waitForScreen(ContactsScreen.class);
 			ctx.clickScreenButton("Import from clipboard");
 			ctx.waitTicks(3);
-			check(state.vault().orElseThrow().contactByName("friend_1").isPresent(), "contact imported via GUI");
+			check(state.vault().orElseThrow().contactByName("alex").isPresent(), "contact imported via GUI");
 			shot(ctx, "murmur-contacts");
 			ctx.clickScreenButton("Verify");
 			ctx.waitForScreen(net.minecraft.client.gui.screens.ConfirmScreen.class);
 			ctx.clickScreenButton("Yes");
 			ctx.waitForScreen(ContactsScreen.class);
-			check(state.vault().orElseThrow().contactByName("Friend_1").orElseThrow().verified(), "contact verified");
+			check(state.vault().orElseThrow().contactByName("Alex").orElseThrow().verified(), "contact verified");
 			ctx.clickScreenButton("Back");
 			ctx.waitForScreen(MenuScreen.class);
 
@@ -189,13 +218,138 @@ public final class MurmurClientGameTest implements FabricClientGameTest {
 			ctx.runOnClient(mc -> state.lock());
 			ctx.runOnClient(mc -> state.unlock(PASSWORD.toCharArray(), o -> { }));
 			ctx.waitFor(mc -> state.isUnlocked(), 20 * 60);
-			check(state.vault().orElseThrow().contactByName("Friend_1").orElseThrow().verified(), "contacts persisted");
+			check(state.vault().orElseThrow().contactByName("Alex").orElseThrow().verified(), "contacts persisted");
 			check(state.vault().orElseThrow().groups().size() == 2, "rotated keys persisted");
+
+			// 14. Private message to a contact: only the contact's keys open what the server received.
+			ctx.runOnClient(mc -> state.config().style = LineFormat.COMPACT);
+			before = serverSaw.size();
+			chat(ctx, "@>alex private golf");
+			ctx.waitFor(mc -> shown.stream().anyMatch(s -> s.startsWith("[DM] <you → Alex>") && s.contains("private golf")), 200);
+			String dmLine = serverSaw.get(before);
+			assertServerNeverSaw("golf");
+			PublicIdentity me = ctx.computeOnClient(mc -> state.vault().orElseThrow().identity().publicIdentity(self0, self));
+			ChannelKeys friendSide = friend.pairChannel(me);
+			var dmHit = MessageCodec.findFrame(List.of(friendSide), dmLine).orElseThrow();
+			check(MessageCodec.open(friendSide, dmHit.frame().data(), List.of(self)).orElseThrow().text().equals("private golf"),
+					"contact can read the private message");
+			ChannelKeys groupNow = ctx.computeOnClient(mc -> state.vault().orElseThrow().primaryGroupChannel().orElseThrow());
+			check(MessageCodec.findFrame(List.of(groupNow), dmLine).isEmpty(), "group key can't read a private message");
+
+			// 15. Private message from the contact, relayed as a system line.
+			long now = System.currentTimeMillis();
+			tellraw(sp, line(friendSide, friendUuid, now, "reply hotel", friend, LineFormat.COMPACT));
+			ctx.waitFor(mc -> shown.stream().anyMatch(s -> s.startsWith("[DM] <Alex → you>") && s.contains("reply hotel")), 100);
+
+			// 16. A friend whose clock is 20 minutes slow: not shown, but explained instead of vanishing.
+			ctx.waitTicks(110); // warnings are limited to one per 5 s
+			tellraw(sp, line(friendSide, friendUuid, now - 20 * 60_000L, "old india", friend, LineFormat.COMPACT));
+			ctx.waitFor(mc -> shownContains("Ignored a message from Alex: its time is about 20 min behind"), 100);
+			check(!shownContains("old india"), "stale text not shown");
+
+			showcase(ctx, sp, state, groupNow, friendSide, friend, friendUuid);
+			ctx.runOnClient(mc -> state.setEncryptAll(true));
 		} catch (java.io.IOException e) {
 			throw new AssertionError(e);
-		} finally {
-			ChatUi.setObserver(null);
 		}
+
+		// 17. Encrypt-all survives leaving and joining, so nobody drops to plain text without noticing.
+		try (TestSingleplayerContext second = ctx.worldBuilder().create()) {
+			second.getConnection().waitForChunksDownload();
+			check(state.encryptAll() && shownContains("Encrypt-all is still ON"), "encrypt-all kept and announced");
+			chat(ctx, "typed after rejoining juliet");
+			ctx.waitFor(mc -> shown.stream().anyMatch(s -> s.startsWith("[E2E]") && s.contains("juliet")), 200);
+			assertServerNeverSaw("juliet");
+		}
+		ctx.runOnClient(mc -> state.setEncryptAll(false));
+		assertNothingLogged();
+		ChatUi.setObserver(null);
+	}
+
+	/** 18. Reads the real latest.log: no decrypted text may be in it. A marker proves the log is flushed. */
+	private void assertNothingLogged() {
+		String marker = "murmur-log-marker-" + UUID.randomUUID();
+		MurmurClient.LOGGER.info(marker);
+		Path log = FabricLoader.getInstance().getGameDir().resolve("logs/latest.log");
+		String content = "";
+		try {
+			for (int i = 0; i < 50 && !content.contains(marker); i++) {
+				Thread.sleep(100);
+				content = Files.readString(log, StandardCharsets.UTF_8);
+			}
+		} catch (java.io.IOException | InterruptedException e) {
+			throw new AssertionError(e);
+		}
+		check(content.contains(marker), "log file is readable and flushed");
+		for (String secret : List.of("hello from murmur", "much longer encrypted", "encrypt all works", "upper case delta",
+				"private golf", "reply hotel", "old india", "juliet", "forged diamonds", "top secret", "murmur-key-v1:")) {
+			check(!content.contains(secret), "'" + secret + "' must not be in latest.log");
+		}
+	}
+
+	/** Takes the README pictures: the same chat with and without the key. */
+	private void showcase(ClientGameTestContext ctx, TestSingleplayerContext sp, MurmurState state, ChannelKeys group,
+			ChannelKeys dm, Identity friend, UUID friendUuid) {
+		long now = System.currentTimeMillis();
+		List<String> lines = List.of(
+				"<Alex> " + line(group, friendUuid, now, "found the stronghold! meet me at the old bridge", friend, LineFormat.COMPACT),
+				"<Alex> " + line(group, friendUuid, now + 1, "bring 12 ender eyes", friend, LineFormat.COMPACT),
+				"<Alex> " + line(dm, friendUuid, now + 2, "the spare diamonds are under your bed", friend, LineFormat.COMPACT));
+		ctx.runOnClient(mc -> mc.gui.hud.getChat().clearMessages(true));
+		lines.forEach(l -> tellraw(sp, l));
+		ctx.waitFor(mc -> shownContains("spare diamonds"), 100);
+		ctx.runOnClient(mc -> mc.gui.openChatScreen(ChatComponent.ChatMethod.MESSAGE));
+		ctx.waitTicks(5);
+		ctx.getInput().typeChars("@e on my way");
+		ctx.waitTicks(5);
+		readme(ctx, "chat-with-key");
+		ctx.setScreen(() -> null);
+		ctx.runOnClient(mc -> mc.gui.hud.getChat().discardDraft());
+
+		ctx.runOnClient(mc -> {
+			state.lock();
+			mc.gui.hud.getChat().clearMessages(true);
+		});
+		lines.forEach(l -> tellraw(sp, l));
+		ctx.waitTicks(10);
+		ctx.runOnClient(mc -> mc.gui.openChatScreen(ChatComponent.ChatMethod.MESSAGE));
+		ctx.waitTicks(5);
+		readme(ctx, "chat-without-key");
+		ctx.setScreen(() -> null);
+
+		ctx.runOnClient(mc -> state.unlock(PASSWORD.toCharArray(), o -> { }));
+		ctx.waitFor(mc -> state.isUnlocked(), 20 * 60);
+		for (var screen : List.of(java.util.Map.entry("menu", (java.util.function.Supplier<net.minecraft.client.gui.screens.Screen>)
+				() -> new MenuScreen(null, state)), java.util.Map.entry("contacts",
+				(java.util.function.Supplier<net.minecraft.client.gui.screens.Screen>) () -> new ContactsScreen(null, state)))) {
+			ctx.runOnClient(mc -> mc.gui.hud.getChat().clearMessages(true));
+			ctx.setScreen(screen.getValue());
+			ctx.waitTicks(5);
+			readme(ctx, screen.getKey());
+		}
+		ctx.setScreen(() -> null);
+	}
+
+	private static void readme(ClientGameTestContext ctx, String name) {
+		ctx.takeScreenshot(TestScreenshotOptions.of("readme-" + name).disableCounterPrefix());
+	}
+
+	private static String line(ChannelKeys channel, UUID sender, long at, String text, Identity signer, LineFormat format) {
+		var ok = (MessageCodec.EncodeResult.Ok) MessageCodec.encode(channel, sender, at, text, signer, format, 1,
+				new SecureRandom());
+		return ok.lines().get(0);
+	}
+
+	private static void tellraw(TestSingleplayerContext sp, String line) {
+		sp.getServer().runCommand("tellraw @a \"" + line + "\"");
+	}
+
+	private static void command(ClientGameTestContext ctx, String command) {
+		ctx.runOnClient(mc -> mc.getConnection().sendCommand(command));
+	}
+
+	private boolean shownContains(String text) {
+		return shown.stream().anyMatch(s -> s.contains(text));
 	}
 
 	private static void shot(ClientGameTestContext ctx, String name) {

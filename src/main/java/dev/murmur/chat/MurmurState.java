@@ -267,11 +267,13 @@ public final class MurmurState {
 		});
 	}
 
-	/** Forgets all keys in memory. */
+	/**
+	 * Forgets all keys in memory. Encrypt-all deliberately stays on: messages are then blocked instead of
+	 * silently going out as plain text.
+	 */
 	public void lock() {
 		sendQueue.clear();
 		reassembler.clear();
-		encryptAll = false;
 		if (vault != null) {
 			vault.close();
 			vault = null;
