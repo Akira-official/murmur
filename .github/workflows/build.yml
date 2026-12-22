@@ -4,6 +4,9 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -30,8 +33,14 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Build and unit tests
         run: ./gradlew build $VERSIONS
+      - name: Install software graphics drivers
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq xvfb libgl1-mesa-dri libglx-mesa0 mesa-vulkan-drivers
       - name: In-game end-to-end test
-        run: xvfb-run -a ./gradlew runClientGameTest $VERSIONS
+        timeout-minutes: 12
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        # The game needs a 24-bit screen; xvfb-run's default is 8-bit.
+        run: xvfb-run -a -s "-screen 0 1280x720x24 +extension GLX" ./gradlew runClientGameTest $VERSIONS
       - uses: actions/upload-artifact@v4
         if: always()
         with:
